@@ -9,12 +9,24 @@ const state = {
   calls: [],      // [{ text, params }] for assertions
 };
 
+// Extensions: every tests/support/mock-db-*.js exports { init(state), reset(state), query(sql, params, ctx) }.
+// query returns a result ({ rows, rowCount }) when it handles the SQL, else undefined.
+// Each feature adds its tables/functions in its own file instead of editing this one.
+const fs = require('fs');
+const path = require('path');
+const extensions = fs.readdirSync(__dirname)
+  .filter((f) => /^mock-db-.+\.js$/.test(f))
+  .sort()
+  .map((f) => require(path.join(__dirname, f)));
+
 function reset() {
   state.users = [];
   state.sessions = [];
   state.lists = [];
   state.calls = [];
+  extensions.forEach((ext) => ext.reset && ext.reset(state));
 }
+extensions.forEach((ext) => ext.init && ext.init(state));
 
 const isActiveSession = (s) =>
   !s.refresh_token_revoked &&
@@ -70,6 +82,9 @@ async function query(text, params = []) {
     state.users.push({ user_id: state.users.length + 1, google_id: params[0], email: params[1] });
     return ok();
   }
+  if (sql.includes('get_user_by_id')) {
+    return ok(state.users.filter((u) => u.user_id === Number(params[0])));
+  }
 
   // ── lists (per-day list objects) ────────────────────────────────────────
   if (sql.includes('fetch_list_object')) {
@@ -84,6 +99,12 @@ async function query(text, params = []) {
       !(l.user_id === user_id && l.parent_page === parent_page && l.list_date === key));
     state.lists.push({ user_id, parent_page, list_date: key, lists_json: JSON.parse(lists_json), list_timestamp });
     return ok();
+  }
+
+  for (const ext of extensions) {
+    // eslint-disable-next-line no-await-in-loop
+    const result = await ext.query(sql, params, { state, ok, dateKey });
+    if (result !== undefined) return result;
   }
 
   throw new Error(`mock-db: unhandled query: ${sql.slice(0, 120)}`);

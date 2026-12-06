@@ -49,6 +49,12 @@ JWT_REFRESH_SECRET          Refresh token secret (falls back to JWT_SECRET)
 googleClientId              Google OAuth client ID
 googleClientSecret          Google OAuth client secret
 
+# Google Calendar sync (T-009/T-010, routes/googleCalendar*.js, services/googleClient.js)
+GOOGLE_TOKEN_KEY            32 random bytes, base64: encrypts stored Google tokens (required to connect)
+GOOGLE_CALENDAR_REDIRECT_URI  Optional; default <request host>/api/auth/google-calendar/callback
+FRONTEND_URL                Optional; where the callback redirects (default from FRONTENDPORT)
+GOOGLE_API_BASE / GOOGLE_OAUTH_BASE / GOOGLE_AUTH_URL  Optional; tests point these at a fake
+
 # Server
 FRONTENDPORT                Defaults to 3000; != 3000 means Vercel/prod
 NODE_ENV                    "production" enables secure/sameSite=none cookies
