@@ -43,7 +43,9 @@ const asList = (v) => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
 module.exports = function register(app) {
   app.use('/calendar/v3', (req, res, next) => {
     store.state.requests.push({ method: req.method, path: req.path, query: { ...req.query } });
-    next();
+    const { ms, path } = store.state.latency || {};
+    if (ms > 0 && req.path.includes(path || '')) setTimeout(next, ms);
+    else next();
   }, injectFailures, authenticate);
 
   app.get('/calendar/v3/users/me/calendarList', (req, res) => {
