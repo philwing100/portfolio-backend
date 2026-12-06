@@ -11,9 +11,10 @@ const router = express.Router();
 
 const port = process.env.FRONTENDPORT || 3000;
 const frontendPath = port == 3000 ? "http://localhost:8080" : "https://phillip-ring.vercel.app";
-const accessTokenTtl = '24h';
-const refreshTokenTtl = '7d';
-const refreshTokenMs = 7 * 24 * 60 * 60 * 1000;
+// Sessions last 4 days and slide: every refresh issues tokens valid for another 4 days.
+// The frontend refreshes at least once a day, so an active user stays logged in.
+const SESSION_TTL = '4d';
+const SESSION_TTL_MS = 4 * 24 * 60 * 60 * 1000;
 const refreshTokenSecret = process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET;
 
 // Google OAuth strategy
@@ -54,138 +55,126 @@ router.get('/google', passport.authenticate('google', {
   session: false 
 }));
 
+const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
+
+const isSessionActive = (row) =>
+  !!row &&
+  !row.refresh_token_revoked &&
+  (!row.refresh_token_expires || new Date(row.refresh_token_expires) > new Date());
+
+// Accept "Bearer <token>" as well as the raw token the frontend sends today.
+const readAccessToken = (req) => {
+  const header = req.headers['authorization'];
+  if (!header) return null;
+  return header.replace(/^Bearer\s+/i, '').trim() || null;
+};
+
+const readRefreshToken = (req) =>
+  req.cookies?.refreshToken || req.body?.refreshToken || req.headers['x-refresh-token'] || null;
+
+const verifyJwt = (token, secret) =>
+  new Promise((resolve) => {
+    jwt.verify(token, secret, (err, decoded) => resolve(err ? null : decoded));
+  });
+
+const signTokens = ({ id, email, sid }) => ({
+  accessToken: jwt.sign({ id, email, sid }, process.env.JWT_SECRET, { expiresIn: SESSION_TTL }),
+  // jti makes every refresh token unique, so a rotated token can never equal the old one.
+  refreshToken: jwt.sign({ id, email, sid }, refreshTokenSecret, { expiresIn: SESSION_TTL, jwtid: uuidv4() }),
+});
+
+const setRefreshCookie = (res, refreshToken) => {
+  const isProduction = process.env.NODE_ENV === 'production';
+  res.cookie('refreshToken', refreshToken, {
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: isProduction ? 'none' : 'lax',
+    maxAge: SESSION_TTL_MS,
+  });
+};
+
+// Create a session for req.user and hand out tokens. Used by the Google callback
+// (redirect) and by the test harness (JSON).
+async function issueSession(req, res, { redirect = true } = {}) {
+  const user = { id: req.user.user_id, email: req.user.email };
+  const sid = uuidv4();
+  const { accessToken, refreshToken } = signTokens({ ...user, sid });
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+  const sessionData = JSON.stringify({
+    userAgent: req.headers['user-agent'] || null,
+    ip: req.ip || null,
+  });
+
+  try {
+    await pool.query('SELECT upsert_session_with_refresh($1, $2, $3, $4, $5, $6)', [
+      sid, user.id, expiresAt.getTime(), sessionData, sha256(refreshToken), expiresAt,
+    ]);
+  } catch (err) {
+    console.warn('Error storing refresh token session:', err.message);
+  }
+
+  setRefreshCookie(res, refreshToken);
+
+  if (!redirect) return res.json({ token: accessToken });
+  return res.redirect(`${frontendPath}/login?token=${accessToken}`);
+}
+
 // Google callback route
 router.get('/google/callback',
   passport.authenticate('google', {
     failureRedirect: '/api/auth/failure',
-    session: false 
+    session: false
   }),
-  (req, res) => {
-    // If authentication is successful, generate a JWT token and redirect to frontend
-    const token = jwt.sign(
-      { id: req.user.user_id, email: req.user.email },  // Create a payload with user data
-      process.env.JWT_SECRET,  // Secret key for JWT signing
-      { expiresIn: accessTokenTtl }  // Set token expiry time
-    );
-
-    const refreshToken = jwt.sign(
-      { id: req.user.user_id, email: req.user.email },
-      refreshTokenSecret,
-      { expiresIn: refreshTokenTtl }
-    );
-
-    const refreshTokenHash = crypto
-      .createHash('sha256')
-      .update(refreshToken)
-      .digest('hex');
-
-    const sessionId = uuidv4();
-    const refreshExpiresAt = new Date(Date.now() + refreshTokenMs);
-    const sessionData = JSON.stringify({
-      userAgent: req.headers['user-agent'] || null,
-      ip: req.ip || null
-    });
-
-    pool
-      .query(
-        'SELECT upsert_session_with_refresh($1, $2, $3, $4, $5, $6)',
-        [
-          sessionId,
-          req.user.user_id,
-          refreshExpiresAt.getTime(),
-          sessionData,
-          refreshTokenHash,
-          refreshExpiresAt
-        ]
-      )
-      .catch((err) => {
-        console.warn('Error storing refresh token session:', err);
-      });
-
-    const isProduction = process.env.NODE_ENV === 'production';
-    res.cookie('refreshToken', refreshToken, {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? 'none' : 'lax',
-      maxAge: refreshTokenMs
-    });
-
-    console.log('assigniing token on login: '+ token);
-    const redirectUrl = `${frontendPath}/login?token=${token}`;
-    res.redirect(redirectUrl);  // Redirect to the frontend with the token in the URL
-  }
+  (req, res) => issueSession(req, res)
 );
 
-// Refresh access token
-router.post('/refresh', (req, res) => {
-  const refreshToken =
-    req.cookies?.refreshToken ||
-    req.body?.refreshToken ||
-    req.headers['x-refresh-token'];
-
-  if (!refreshToken) {
-    return res.status(401).json({ message: 'No refresh token provided' });
+// Find the session a refresh request belongs to. Tries, in order:
+//  1. the refresh token (httpOnly cookie, body or x-refresh-token header)
+//  2. the current, still-valid access token's session id (`sid`). This keeps refresh
+//     working when the browser blocks the cross-site refresh cookie in production.
+async function findRefreshableSession(req) {
+  const refreshToken = readRefreshToken(req);
+  if (refreshToken) {
+    const decoded = await verifyJwt(refreshToken, refreshTokenSecret);
+    if (decoded) {
+      const { rows } = await pool.query('SELECT * FROM get_session_by_refresh_hash($1)', [sha256(refreshToken)]);
+      if (isSessionActive(rows?.[0])) return { session: rows[0], user: decoded };
+    }
   }
 
-  jwt.verify(refreshToken, refreshTokenSecret, async (err, user) => {
-    if (err) {
-      return res.status(403).json({ message: 'Invalid or expired refresh token' });
+  const accessToken = readAccessToken(req);
+  if (accessToken) {
+    const decoded = await verifyJwt(accessToken, process.env.JWT_SECRET);
+    if (decoded?.sid) {
+      const { rows } = await pool.query('SELECT * FROM sessions WHERE session_id = $1 LIMIT 1', [decoded.sid]);
+      if (isSessionActive(rows?.[0]) && rows[0].user_id === decoded.id) return { session: rows[0], user: decoded };
+    }
+  }
+  return null;
+}
+
+// Refresh: issue a new 4-day access token and rotate the session's refresh token.
+router.post('/refresh', async (req, res) => {
+  try {
+    const found = await findRefreshableSession(req);
+    if (!found) {
+      return res.status(401).json({ message: 'Session expired or revoked' });
     }
 
-    const refreshTokenHash = crypto
-      .createHash('sha256')
-      .update(refreshToken)
-      .digest('hex');
+    const { session, user } = found;
+    const sid = session.session_id;
+    const { accessToken, refreshToken } = signTokens({ id: user.id, email: user.email, sid });
 
-    try {
-      const { rows: sessionResults } = await pool
-        .query('SELECT * FROM get_session_by_refresh_hash($1)', [refreshTokenHash]);
-      const sessionRow = sessionResults?.[0];
+    await pool.query('SELECT rotate_refresh_token($1, $2, $3)', [
+      session.refresh_token_hash, sha256(refreshToken), new Date(Date.now() + SESSION_TTL_MS),
+    ]);
 
-      if (!sessionRow) {
-        return res.status(403).json({ message: 'Refresh token not found or revoked' });
-      }
-
-      const newRefreshToken = jwt.sign(
-        { id: user.id, email: user.email },
-        refreshTokenSecret,
-        { expiresIn: refreshTokenTtl }
-      );
-
-      const newRefreshTokenHash = crypto
-        .createHash('sha256')
-        .update(newRefreshToken)
-        .digest('hex');
-
-      const newRefreshExpiresAt = new Date(Date.now() + refreshTokenMs);
-
-      await pool
-        .query('SELECT rotate_refresh_token($1, $2, $3)', [
-          refreshTokenHash,
-          newRefreshTokenHash,
-          newRefreshExpiresAt
-        ]);
-
-      const isProduction = process.env.NODE_ENV === 'production';
-      res.cookie('refreshToken', newRefreshToken, {
-        httpOnly: true,
-        secure: isProduction,
-        sameSite: isProduction ? 'none' : 'lax',
-        maxAge: refreshTokenMs
-      });
-
-    const newAccessToken = jwt.sign(
-      { id: user.id, email: user.email },
-      process.env.JWT_SECRET,
-      { expiresIn: accessTokenTtl }
-    );
-
-      return res.json({ token: newAccessToken });
-    } catch (dbErr) {
-      console.warn('Error refreshing token:', dbErr);
-      return res.status(500).json({ message: 'Failed to refresh token' });
-    }
-  });
+    setRefreshCookie(res, refreshToken);
+    return res.json({ token: accessToken });
+  } catch (err) {
+    console.warn('Error refreshing token:', err.message);
+    return res.status(500).json({ message: 'Failed to refresh token' });
+  }
 });
 
 // Failure route for Google login
@@ -193,57 +182,42 @@ router.get('/failure', (req, res) => {
   res.status(401).json({ message: 'Login failed' });
 });
 
-// Logout route
-router.post('/logout', (req, res) => {
-  const refreshToken =
-    req.cookies?.refreshToken ||
-    req.body?.refreshToken ||
-    req.headers['x-refresh-token'];
-
-  if (refreshToken) {
-    const refreshTokenHash = crypto
-      .createHash('sha256')
-      .update(refreshToken)
-      .digest('hex');
-
-    pool
-      .query('SELECT revoke_refresh_token($1)', [refreshTokenHash])
-      .catch((err) => {
-        console.warn('Error revoking refresh token:', err);
-      });
+// Logout: revoke the session (found by refresh token or by the access token's sid).
+router.post('/logout', async (req, res) => {
+  try {
+    const refreshToken = readRefreshToken(req);
+    if (refreshToken) {
+      await pool.query('SELECT revoke_refresh_token($1)', [sha256(refreshToken)]);
+    }
+    const accessToken = readAccessToken(req);
+    const decoded = accessToken ? await verifyJwt(accessToken, process.env.JWT_SECRET) : null;
+    if (decoded?.sid) {
+      const { rows } = await pool.query('SELECT * FROM sessions WHERE session_id = $1 LIMIT 1', [decoded.sid]);
+      if (rows?.[0]?.refresh_token_hash) {
+        await pool.query('SELECT revoke_refresh_token($1)', [rows[0].refresh_token_hash]);
+      }
+    }
+  } catch (err) {
+    console.warn('Error revoking session:', err.message);
   }
 
   res.clearCookie('refreshToken');
-  console.log('logged out');
   res.status(200).json({ message: 'Logged out successfully' });
 });
 
-// Route to check if the user is authenticated using JWT (for protected routes)
-router.get('/check-auth', (req, res) => {
-  const token = req.headers['authorization'];
-  console.log("toke: "+ token);
+// Check whether the access token is valid. 401 when missing, invalid or expired.
+router.get('/check-auth', async (req, res) => {
+  const token = readAccessToken(req);
   if (!token) {
     return res.status(401).json({ message: 'No token provided' });
   }
-
-  jwt.verify(token, process.env.JWT_SECRET, (err, user) => {
-    if (err) {
-      console.log("Verify err: " + err);
-      return res.status(403).json({ message: 'Invalid or expired token' });
-    }
-
-    // If the token is valid, return user info
-    console.log('Checking auth: ' + user.email);
-    res.json({ user });
-  });
+  const user = await verifyJwt(token, process.env.JWT_SECRET);
+  if (!user) {
+    return res.status(401).json({ message: 'Invalid or expired token' });
+  }
+  res.json({ user: { id: user.id, email: user.email, exp: user.exp } });
 });
 
-/*export function isAuthenticated(req){
-  const token = req.headers['authorization'];
-  console.log("toke: "+ token);
-  if (!token) {
-    return res.status(401).json({ message: 'No token provided' });
-  }
-}$*/
-
+router.issueSession = issueSession;
+router.readAccessToken = readAccessToken;
 module.exports = router;

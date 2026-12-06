@@ -27,18 +27,17 @@ app.use(cors({
 app.use(passport.initialize());
 
 const authenticateJWT = (req, res, next) => {
-  console.log('testing');
-  const token = req.headers['authorization'];
-  
+  const header = req.headers['authorization'];
+  const token = header ? header.replace(/^Bearer\s+/i, '').trim() : null;
+
   if (!token) {
     return res.status(401).json({ message: 'No token provided' });
   }
 
-  // Verify the token
+  // Verify the token. Expired/invalid tokens get 401 so the frontend knows to refresh.
   jwt.verify(token, process.env.JWT_SECRET, (err, user) => {
     if (err) {
-      console.log(err);
-      return res.status(403).json({ message: 'Invalid or expired token' });
+      return res.status(401).json({ message: 'Invalid or expired token' });
     }
 
     // Attach the decoded user to the request

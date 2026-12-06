@@ -31,6 +31,14 @@ testRoutes.use(express.json());
 testRoutes.get('/db', (req, res) => res.json(mockDb.__state));
 testRoutes.post('/reset', (req, res) => { mockDb.__reset(); res.json({ ok: true }); });
 
+// Push a session's expiry into the past (simulates not using the app for > 4 days).
+testRoutes.post('/expire-session', (req, res) => {
+  mockDb.__state.sessions
+    .filter((s) => s.session_id === req.body.sid)
+    .forEach((s) => { s.refresh_token_expires = new Date(Date.now() - 1000); });
+  res.json({ ok: true });
+});
+
 // Simulate a completed Google login for a user, using the same code path as the OAuth callback.
 testRoutes.post('/login', (req, res) => {
   const user = { user_id: req.body.user_id || 1, email: req.body.email || 'test@example.com' };
