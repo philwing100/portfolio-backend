@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "playwright test",
     "start": "node app.js",
     "dev": "nodemon app.js"
   },
@@ -27,5 +27,8 @@
     "passport-local": "^1.0.0",
     "pg": "^8.20.0",
     "uuid": "^10.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
   }
 }
