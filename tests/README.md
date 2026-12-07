@@ -23,3 +23,10 @@ database tables go in their own `tests/support/mock-db-<feature>.js` (loaded aut
 Ports: `TEST_PORT` (default 3999) and `FAKE_GOOGLE_PORT` (default `TEST_PORT + 100`) can be set
 to run several checkouts' suites at the same time, e.g. `TEST_PORT=3911 npx playwright test`.
 
+## Google Calendar export (T-010)
+
+`tests/gcal-export.spec.js` covers `routes/googleCalendarExport.js` + `services/googleCalendarExport.js`
+(scheduled dashboard tasks -> the "Portfolio tasks" calendar, and edits made in Google back to the
+stored lists). Day lists are seeded through the real `POST /api/lists` endpoint; Google-side edits
+are simulated with the `/__fake/events*` controls. Its tables live in `tests/support/mock-db-gcal-export.js`
+(`google_event_links`, `fetch_lists_by_date_range`, migration `20261206000002_google_event_links.sql`).
