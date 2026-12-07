@@ -36,3 +36,11 @@ also adds `POST /__test/gcal-import/time-travel { userId, ms }`: pretends `ms` p
 last syncs (shifts the stored sync timestamps back), so the 5-minute freshness, 30-second Sync now
 limit, back-off and 7-day window tests don't have to wait. The time-box test uses the fake's
 `POST /__fake/latency` and takes ~10 s.
+
+## Google Calendar export (T-010)
+
+`tests/gcal-export.spec.js` covers `routes/googleCalendarExport.js` + `services/googleCalendarExport.js`
+(scheduled dashboard tasks -> the "Portfolio tasks" calendar, and edits made in Google back to the
+stored lists). Day lists are seeded through the real `POST /api/lists` endpoint; Google-side edits
+are simulated with the `/__fake/events*` controls. Its tables live in `tests/support/mock-db-gcal-export.js`
+(`google_event_links`, `fetch_lists_by_date_range`, migration `20261206000002_google_event_links.sql`).
