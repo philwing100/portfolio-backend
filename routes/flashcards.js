@@ -74,6 +74,80 @@ async function withTransaction(fn) {
   }
 }
 
+// ─── PER-DECK STUDY SETTINGS (T-017) ─────────────────────────────────────────
+
+const PROMPT_SIDES = ['term', 'definition'];
+
+/**
+ * Validate a `study_settings` request value. Returns { patch } (keys to merge; null = back to
+ * the default) or { error }. Only known keys are accepted.
+ */
+function parseStudySettings(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return { error: 'study_settings must be an object' };
+  }
+  const unknown = Object.keys(value).filter((k) => k !== 'prompt_side');
+  if (unknown.length) return { error: `Unknown study_settings key: ${unknown[0]}` };
+  const patch = {};
+  if ('prompt_side' in value) {
+    const side = value.prompt_side;
+    if (side !== null && !PROMPT_SIDES.includes(side)) {
+      return { error: "study_settings.prompt_side must be 'term', 'definition' or null" };
+    }
+    patch.prompt_side = side;
+  }
+  return { patch };
+}
+
+// Until migration 20261207000000 is applied, the study_settings column/functions don't exist
+// (undefined_function / undefined_column). Then decks simply have no study settings (the
+// frontend uses the global default) instead of the flashcard pages failing.
+const isMissingStudySettingsSchema = (err) => err && (err.code === '42883' || err.code === '42703');
+let warnedMissingStudySettings = false;
+function warnMissingStudySettings() {
+  if (warnedMissingStudySettings) return;
+  warnedMissingStudySettings = true;
+  console.warn('flashcard study_settings unavailable: apply migration 20261207000000_flashcard_set_study_settings.sql');
+}
+
+/**
+ * Add each row's deck study settings as `row[key]` (one extra query for all of the user's decks).
+ * Used where the SQL function returns its own column list: set lists and card sessions.
+ */
+async function attachStudySettings(userId, rows, key) {
+  if (!rows.length) return rows;
+  let settings;
+  try {
+    ({ rows: settings } = await pool.query(
+      'SELECT * FROM fetch_flashcard_set_study_settings($1)',
+      [userId],
+    ));
+  } catch (err) {
+    if (!isMissingStudySettingsSchema(err)) throw err;
+    warnMissingStudySettings();
+    return rows;
+  }
+  const bySet = new Map(settings.map((s) => [s.set_id, s.study_settings || {}]));
+  rows.forEach((row) => { row[key] = bySet.get(row.set_id) || {}; });
+  return rows;
+}
+
+/** Merge `patch` into the deck's study settings; returns the updated row (or `row` unchanged). */
+async function saveStudySettings(row, userId, patch) {
+  if (!row || !patch) return row;
+  try {
+    const { rows } = await pool.query(
+      'SELECT * FROM update_flashcard_set_study_settings($1, $2, $3)',
+      [row.set_id, userId, JSON.stringify(patch)],
+    );
+    return rows[0] || row;
+  } catch (err) {
+    if (!isMissingStudySettingsSchema(err)) throw err;
+    warnMissingStudySettings();
+    return row;
+  }
+}
+
 // ─── SETS ─────────────────────────────────────────────────────────────────────
 
 /**
@@ -103,6 +177,8 @@ router.get('/sets', async (req, res) => {
       pool.query(`SELECT COUNT(*) FROM flashcard_sets ${countWhere}`, countArgs),
     ]);
 
+    await attachStudySettings(userId, sets, 'study_settings');
+
     const total = parseInt(countRows[0].count, 10);
     return res.json({
       success: true,
@@ -117,8 +193,9 @@ router.get('/sets', async (req, res) => {
 
 /**
  * POST /api/flashcards/sets
- * Body: { title, description?, tags?, folder_id? }
+ * Body: { title, description?, tags?, folder_id?, study_settings? }
  * Creates a new flashcard set, optionally placed inside a folder.
+ * study_settings: { prompt_side: 'term' | 'definition' | null } (T-017).
  */
 router.post('/sets', async (req, res) => {
   try {
@@ -126,12 +203,19 @@ router.post('/sets', async (req, res) => {
     const { title, description = null, tags = [], folder_id = null } = req.body;
 
     if (!title) return res.status(400).json({ message: 'title is required' });
+    let patch = null;
+    if ('study_settings' in req.body) {
+      const parsed = parseStudySettings(req.body.study_settings);
+      if (parsed.error) return res.status(400).json({ message: parsed.error });
+      patch = parsed.patch;
+    }
 
     const { rows } = await pool.query(
       'SELECT * FROM create_flashcard_set($1, $2, $3, $4, $5)',
       [userId, title, description, tags, folder_id],
     );
-    return res.status(201).json({ success: true, data: rows[0] });
+    const row = await saveStudySettings(rows[0], userId, patch);
+    return res.status(201).json({ success: true, data: row });
   } catch (err) {
     console.error('Error creating set:', err);
     return res.status(500).json({ success: false, error: 'Server error' });
@@ -234,9 +318,10 @@ router.get('/sets/:setId', async (req, res) => {
 
 /**
  * PUT /api/flashcards/sets/:setId
- * Body: { title, description?, tags?, folder_id? }
+ * Body: { title, description?, tags?, folder_id?, study_settings? }
  * Updates set metadata. Pass folder_id: null to remove a set from its folder.
- * Does not touch cards.
+ * study_settings keys are merged into the stored ones (null = back to the default); leaving
+ * study_settings out keeps them unchanged. Does not touch cards.
  */
 router.put('/sets/:setId', async (req, res) => {
   try {
@@ -246,13 +331,20 @@ router.put('/sets/:setId', async (req, res) => {
     const { title, description = null, tags = [], folder_id = null } = req.body;
 
     if (!title) return res.status(400).json({ message: 'title is required' });
+    let patch = null;
+    if ('study_settings' in req.body) {
+      const parsed = parseStudySettings(req.body.study_settings);
+      if (parsed.error) return res.status(400).json({ message: parsed.error });
+      patch = parsed.patch;
+    }
 
     const { rows } = await pool.query(
       'SELECT * FROM update_flashcard_set($1, $2, $3, $4, $5, $6)',
       [setId, userId, title, description, tags, folder_id],
     );
     if (!rows[0]) return res.status(404).json({ message: 'Set not found' });
-    return res.json({ success: true, data: rows[0] });
+    const row = await saveStudySettings(rows[0], userId, patch);
+    return res.json({ success: true, data: row });
   } catch (err) {
     console.error('Error updating set:', err);
     return res.status(500).json({ success: false, error: 'Server error' });
@@ -341,6 +433,8 @@ router.get('/cards/all', async (req, res) => {
         ? pool.query('SELECT COUNT(*) FROM flashcard_cards WHERE user_id = $1', [userId])
         : Promise.resolve({ rows: [{ count: null }] }),
     ]);
+
+    await attachStudySettings(userId, rows, 'set_study_settings');
 
     if (!paginate) {
       return res.json({ success: true, data: rows });
@@ -541,6 +635,7 @@ router.get('/study', async (req, res) => {
       'SELECT * FROM fetch_study_session($1, $2, $3)',
       [userId, tags.length > 0 ? tags : null, newLimit],
     );
+    await attachStudySettings(userId, rows, 'set_study_settings');
 
     const due      = rows.filter(r => r.card_type === 'review');
     const newCards = rows.filter(r => r.card_type === 'new');
@@ -585,6 +680,7 @@ router.get('/study/folder/:folderId', async (req, res) => {
         return res.status(404).json({ message: 'Folder not found' });
       }
     }
+    await attachStudySettings(userId, rows, 'set_study_settings');
 
     const due      = rows.filter(r => r.card_type === 'review');
     const newCards = rows.filter(r => r.card_type === 'new');
@@ -709,6 +805,7 @@ router.get('/folders/:folderId', async (req, res) => {
       pool.query('SELECT * FROM fetch_folder_subfolders($1, $2)', [userId, scopeId]),
       pool.query('SELECT * FROM fetch_folder_sets($1, $2)',       [userId, scopeId]),
     ]);
+    await attachStudySettings(userId, sets, 'study_settings');
 
     return res.json({ success: true, data: { folder, subfolders, sets } });
   } catch (err) {

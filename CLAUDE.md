@@ -144,10 +144,10 @@ Public callback: `GET /api/auth/google-calendar/callback` (checks `id_token.sub 
 | Route | Method | Purpose |
 |---|---|---|
 | `/sets` | GET | Paginated list of sets (`?page=1&limit=20&folder_id=`) |
-| `/sets` | POST | Create a set (`{ title, description?, tags?, folder_id? }`) |
+| `/sets` | POST | Create a set (`{ title, description?, tags?, folder_id?, study_settings? }`) |
 | `/sets/bulk` | POST | Create set + cards from delimited text |
 | `/sets/:setId` | GET | Set metadata + all cards |
-| `/sets/:setId` | PUT | Update set metadata (`{ title, description?, tags?, folder_id? }`) |
+| `/sets/:setId` | PUT | Update set metadata (`{ title, description?, tags?, folder_id?, study_settings? }`) |
 | `/sets/:setId` | DELETE | Delete set and all its cards (cascade) |
 | `/sets/:setId/cards` | POST | Add one or more cards (`{ term, definition }` or array) |
 | `/cards/all` | GET | All cards for the user across every set (`?page=&limit=`) |
@@ -160,6 +160,8 @@ Public callback: `GET /api/auth/google-calendar/callback` (checks `id_token.sub 
 | `/folders` | POST | Create folder (`{ title, color?, parent_folder_id? }`) |
 | `/folders/:folderId` | PUT | Update folder (`{ title?, color?, parent_folder_id? }`) |
 | `/folders/:folderId` | DELETE | Delete folder; children/sets become top-level (SET NULL) |
+
+**Per-deck study settings (T-017):** `study_settings` is a JSON object on each set. Today's only key is `prompt_side: 'term' | 'definition'`; a missing key means "use the app's global default". On POST/PUT, `study_settings` is a patch: omitted keys stay as they are, `null` removes a key, any other key or value → 400. Keys already stored that this version doesn't know are kept. Set responses carry `study_settings`. Mixed-deck card lists (`/cards/all`, `/study`, `/study/folder/:id`) carry each card's deck settings as `set_study_settings`. The list functions return fixed columns, so the route adds these values with one extra query (`attachStudySettings`). If the migration is missing (e.g. an unmigrated database), decks load and save without settings and a warning is logged.
 
 ---
 
@@ -197,6 +199,7 @@ Public callback: `GET /api/auth/google-calendar/callback` (checks `id_token.sub 
 **`flashcard_sets`**
 - `set_id` (UUID PK), `user_id` (FK), `title`, `description`, `tags` (TEXT[])
 - `folder_id` (nullable FK → `flashcard_folders`, ON DELETE SET NULL)
+- `study_settings` (JSONB, default `{}`; migration `20261207000000`). Functions: `update_flashcard_set_study_settings` (merge), `fetch_flashcard_set_study_settings`
 - `created_at`, `updated_at` (auto-update trigger)
 
 **`flashcard_cards`**
@@ -250,6 +253,6 @@ Public callback: `GET /api/auth/google-calendar/callback` (checks `id_token.sub 
 - `npm run dev` uses `node --watch` (restarts on changes to loaded files; restart by hand after editing `.env`); `npm start` for production
 - Frontend origins: `http://localhost:8080` (dev) / `https://phillip-ring.vercel.app` (prod)
 - The app exports itself as a module when `FRONTENDPORT != 3000` (Vercel serverless requirement)
-- Migrations live in `supabase/migrations/`; applying them to production is an owner decision (how: `CONNECTORS.md` → Supabase). The three Google Calendar migrations (`20261206000000`–`20261206000002`) are not applied yet
+- Migrations live in `supabase/migrations/`; applying them to production is an owner decision (how: `CONNECTORS.md` → Supabase). Check and apply them with `node scripts/db-migrations.js status | apply [--dry-run] <file>` (no history table in the database; see `CONNECTORS.md`). All files through `20261207000000` were applied on 2026-12-06
 - Supabase: use the transaction pooler (the direct host is IPv6-only here); the free project pauses when idle
 - Branch with all backlog work: `fixes/backlog` (pushed to GitHub, not merged to `main`), including the Google Calendar import/export work merged from `gcal/import` and `gcal/export`

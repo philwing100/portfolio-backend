@@ -6,7 +6,7 @@ How to connect to each external service the portfolio productivity app uses, loc
 
 | Service | Used for | Config | Test replacement |
 |---|---|---|---|
-| [Supabase Postgres](#supabase-postgres) | All app data | `DATABASE_URL` | `tests/support/mock-db.js` (+ `mock-db-*.js`) |
+| [Supabase Postgres](#supabase-postgres) | All app data | `DATABASE_URL` (optional: `SUPABASE_ACCESS_TOKEN`, MCP login) | `tests/support/mock-db.js` (+ `mock-db-*.js`) |
 | [Backend API](#backend-api-express) | Frontend ↔ data | — | real app in `tests/support/test-server.js`; frontend: `e2e/support/mock-api.js` |
 | [Frontend](#frontend-vue) | UI | — | Playwright drives Edge |
 | [Google OAuth (login)](#google-oauth-login) | Sign-in | `googleClientId`, `googleClientSecret`, JWT secrets | `/__test/login` route |
@@ -27,6 +27,7 @@ Repos: backend `D:\Dev\portfolio-backend` (https://github.com/philwing100/portfo
 | `JWT_SECRET` | Signs the app's access tokens | Any long random string; generate one |
 | `JWT_REFRESH_SECRET` | Signs refresh tokens (optional; falls back to `JWT_SECRET`) | Same |
 | `googleClientId`, `googleClientSecret` | Google OAuth client | Google Cloud console → APIs & Services → Credentials |
+| `SUPABASE_ACCESS_TOKEN` | Optional: Supabase personal access token for the Management API (local scripts only, not Vercel) | Dashboard → Account → Access Tokens. See [Supabase Postgres](#supabase-postgres) → C |
 | `GOOGLE_TOKEN_KEY` | Encrypts stored Google tokens (AES-256-GCM), 32 bytes base64 | `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`. Changing it makes stored Google tokens unreadable, so users must reconnect |
 | `GOOGLE_CALENDAR_REDIRECT_URI` | Optional override of the Calendar OAuth callback URL | Defaults to `<host>/api/auth/google-calendar/callback` |
 | `FRONTEND_URL` | Optional: where OAuth callbacks redirect | Defaults from `FRONTENDPORT` |
@@ -51,7 +52,7 @@ grep -o '^[A-Za-z_]*=' D:/Dev/portfolio-backend/.env | tr -d '='
   - The *direct* host `db.gbmxhcvptphwgfhzuafg.supabase.co:5432` is **IPv6-only** and unreachable from this machine. Use the pooler.
   - Transaction-pooler mode doesn't support session state (prepared statements across transactions, `SET`, `LISTEN`).
   - Free-tier projects **pause after inactivity**. A paused project fails with connection/DNS errors. Resume it in the dashboard (owner action), then wait a minute.
-  - `psql` and the Supabase CLI are **not installed** here. Use Node + `pg` from the backend folder (below), or install them first.
+  - `psql` and the Supabase CLI are **not installed** here. Use Node + `pg` (`scripts/db-migrations.js`, below), the MCP server or the Management API.
 - **Check the connection** (prints only OK/error):
 
   ```bash
@@ -64,11 +65,79 @@ grep -o '^[A-Za-z_]*=' D:/Dev/portfolio-backend/.env | tr -d '='
   - Don't write to production data by hand; change data through the app or a migration.
 - **Migrations:**
   - The files are in `supabase/migrations/`, ordered by timestamp prefix. New changes go in a new file; never edit an applied one.
-  - **Apply them deliberately (owner decision):**
-    - Supabase SQL editor: paste the file and run it.
-    - Supabase CLI: `npx supabase login`, `npx supabase link --project-ref gbmxhcvptphwgfhzuafg`, then `npx supabase db push`.
-    - A small `pg` script that runs the file's SQL.
-  - Migrations not yet applied to production: `20261206000000_google_accounts.sql`, plus the T-009/T-010 migrations when they merge.
+  - **Applying is an owner decision.** Do it only when the owner asks, e.g. "apply the pending migrations".
+  - The database has **no migration history table** (`supabase_migrations.schema_migrations` is absent): the early files were run in the SQL editor. `scripts/db-migrations.js status` works out what is live from the objects each file creates (tables, added columns, functions).
+  - **Status as of 2026-12-06:** all 12 files are applied, through `20261207000000_flashcard_set_study_settings.sql`.
+  - Ways to reach the database are below. Use **A** unless there's a reason not to.
+
+### A. Direct Postgres from Node (`DATABASE_URL`): works here, no extra setup
+
+`scripts/db-migrations.js` uses `pg` with the `.env` connection. It prints file names and states only, never connection values.
+
+```bash
+cd D:/Dev/portfolio-backend      # from a worktree with no .env: export ENV_FILE=D:/Dev/portfolio-backend/.env
+node scripts/db-migrations.js status                       # applied / MISSING / PARTIAL per file (read-only)
+node scripts/db-migrations.js apply --dry-run <file>...    # runs them in one transaction, then rolls back
+node scripts/db-migrations.js apply <file>...              # each file in its own transaction; stops at the first error
+```
+
+Recommended order when applying:
+1. Run `status`.
+2. Read the MISSING files. Look for `ALTER`/`DROP` on existing tables, and for `CREATE OR REPLACE` of a function the deployed code already uses.
+3. Run `apply --dry-run` on them.
+4. For a change to an existing table, run the app's read functions inside a rolled-back transaction with the change applied. This catches a fixed-column function (`RETURNS TABLE`) that selects `*` from the altered table.
+5. Run `apply`, then `status` again.
+
+`apply` takes file names in `supabase/migrations/` or paths. A file name can be given more than once, and files that use `CREATE ... IF NOT EXISTS` / `CREATE OR REPLACE` are safe to re-run. Use the transaction pooler (`DATABASE_URL`). DDL works there, and so does a multi-statement file sent as one query.
+
+### B. Supabase MCP server: for Claude sessions, needs a one-time login by the owner
+
+The hosted server is `https://mcp.supabase.com/mcp`. Its tools include `list_tables`, `execute_sql`, `list_migrations`, `apply_migration` and `get_logs`. `apply_migration` also records the migration in Supabase's history.
+
+- **Add it to Claude Code** (once, by the owner, in a normal terminal), scoped to this project:
+
+  ```bash
+  claude mcp add --scope user --transport http supabase "https://mcp.supabase.com/mcp?project_ref=gbmxhcvptphwgfhzuafg"
+  ```
+
+  Then, inside `claude`, run `/mcp` → *supabase* → *Authenticate* (browser login to Supabase). No token goes in a file.
+- **Read-only variant** for everyday use: append `&read_only=true`. Queries then run as a read-only Postgres user, and writes and DDL are refused. Use the read-write URL only for a session that is meant to apply migrations.
+- Always keep `project_ref` in the URL. Without it, the server can reach every project in the account.
+- The claude.ai **Supabase connector** is a separate path to the same tools (`execute_sql`, `apply_migration`). If it's enabled, the `read_only` flag above doesn't restrict it. Turn it off if you want the read-only guarantee.
+- **Status here:** configured 2026-12-06, user scope (`~/.claude.json`), **read-only**, locked to this project, logged in via `/mcp`. Re-run `/mcp` → *Authenticate* if the login expires. To apply migrations through MCP, add a second, read-write entry, or use A.
+- **History caveat:** the history table doesn't exist yet. The first `apply_migration` creates it, recording only that migration. Before relying on `list_migrations`, record the existing files as applied (see D).
+
+### C. Supabase Management API (HTTPS + personal access token)
+
+For scripts or CI without database credentials, the API needs a personal access token (PAT). Create one in the dashboard → Account → Access Tokens. A *scoped* token with Database read-write is enough. Keep it as `SUPABASE_ACCESS_TOKEN` in `.env` (gitignored) or the shell; **never** in this file or in a commit. A PAT has the same powers as the account. The API allows 60 requests per minute per user.
+
+| Purpose | Request |
+|---|---|
+| Run SQL (experimental endpoint) | `POST https://api.supabase.com/v1/projects/gbmxhcvptphwgfhzuafg/database/query` body `{"query": "...", "read_only": true}` |
+| Read-only SQL (beta) | `POST .../database/query/read-only` body `{"query": "..."}` (schema-qualify names, e.g. `public.lists`) |
+| Apply + record a migration | `POST .../database/migrations` body `{"query": "<file contents>", "name": "<file name without .sql>"}`, optional `Idempotency-Key` header |
+| List recorded migrations | `GET .../database/migrations` |
+| Record without running (backfill history) | `PUT .../database/migrations` body `{"query": "<file contents>", "name": "..."}` |
+
+```bash
+# Example: read-only query. The token comes from the environment and is never echoed.
+curl -s -X POST "https://api.supabase.com/v1/projects/gbmxhcvptphwgfhzuafg/database/query" \
+  -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" -H "Content-Type: application/json" \
+  --data '{"query": "select count(*) from public.lists", "read_only": true}'
+```
+
+**Status here:** set up 2026-12-06. `SUPABASE_ACCESS_TOKEN` is in `D:\Dev\portfolio-backend\.env`; query and migration-list calls verified. Test it without printing the token:
+
+```bash
+cd D:/Dev/portfolio-backend
+node -e "require('dotenv').config(); fetch('https://api.supabase.com/v1/projects/gbmxhcvptphwgfhzuafg/database/query',{method:'POST',headers:{Authorization:'Bearer '+process.env.SUPABASE_ACCESS_TOKEN,'Content-Type':'application/json'},body:JSON.stringify({query:'select 1',read_only:true})}).then(r=>console.log('API', r.status))"
+```
+
+### D. Supabase CLI / SQL editor
+
+- **SQL editor** (dashboard): paste a file and run it. Nothing is recorded.
+- **CLI:** not installed; `npx supabase` works. Run `npx supabase login`, then `npx supabase link --project-ref gbmxhcvptphwgfhzuafg`. Because the history table is missing, **`db push` would try to re-run every file**. First mark them applied: `npx supabase migration repair --status applied 20260407000000 20260407000001 ...`, listing every version that `status` reports as applied. After that, `npx supabase db push` applies only new files and records them.
+
 - **Tests:** never touch Supabase. `tests/support/test-server.js` swaps `databaseConnection/database.js` for the in-memory `tests/support/mock-db.js`. Each feature adds its tables/functions in its own `tests/support/mock-db-<feature>.js` (loaded automatically).
 
 ## Backend API (Express)
@@ -138,7 +207,7 @@ Shared foundation for T-009 (Google → app) and T-010 (app → Google). Code: `
   2. OAuth consent screen: add the three calendar scopes. They are *sensitive*: until Google verifies the app, only listed **test users** (max 100) can connect, and they see an "unverified app" warning.
   3. Add the redirect URIs `http://localhost:3000/api/auth/google-calendar/callback` and `https://portfolio-backend-pi-liart.vercel.app/api/auth/google-calendar/callback`.
   4. Set `GOOGLE_TOKEN_KEY` in `.env` (done locally) and in Vercel.
-  5. Apply the migration `20261206000000_google_accounts.sql` (and the T-009/T-010 ones) to Supabase.
+  5. Apply the Google migrations to Supabase (`20261206000000`–`20261206000002`). Done 2026-12-06.
 - **Quotas:** per-project and per-user limits. Google answers 403 `rateLimitExceeded` / `userRateLimitExceeded` or 429; back off and keep serving cached data.
 - **Tests:** `tests/support/fake-google/` is an in-memory Google (OAuth + Calendar API) with `/__fake/*` controls to simulate a person editing events. See its README. Frontend tests fake the backend's `/google-calendar/*` endpoints in `mock-api.js` (`mockApi.connectGoogle()`).
 
