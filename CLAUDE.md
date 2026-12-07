@@ -13,7 +13,7 @@ Use your caveman skill.
 
 ## Stack
 
-- **Runtime:** Node.js, Express 4
+- **Runtime:** Node.js 26 (`engines` in package.json, `.nvmrc`), Express 4
 - **Database:** PostgreSQL via `pg` (Supabase), all queries go through PostgreSQL functions
 - **Auth:** Google OAuth 2.0 (passport) + JWT access token and rotating refresh token, 4-day sliding sessions
 - **Google Calendar:** per-user OAuth connection (offline access), encrypted tokens, Calendar API via `services/googleClient.js`
@@ -247,12 +247,9 @@ Public callback: `GET /api/auth/google-calendar/callback` (checks `id_token.sub 
 
 ## Dev Notes
 
-- `npm run dev` uses nodemon; `npm start` for production
+- `npm run dev` uses `node --watch` (restarts on changes to loaded files; restart by hand after editing `.env`); `npm start` for production
 - Frontend origins: `http://localhost:8080` (dev) / `https://phillip-ring.vercel.app` (prod)
-- `passport-local` and `passport-google-oidc` are installed but unused
-- `express-validator` is imported in auth.js but not used
-- `mysql2` is still in package.json but unused — legacy from MySQL era
 - The app exports itself as a module when `FRONTENDPORT != 3000` (Vercel serverless requirement)
-- Migrations live in `supabase/migrations/`; applying them to production is an owner decision (how: `CONNECTORS.md` → Supabase). `20261206000000_google_accounts.sql` is not applied yet
+- Migrations live in `supabase/migrations/`; applying them to production is an owner decision (how: `CONNECTORS.md` → Supabase). The three Google Calendar migrations (`20261206000000`–`20261206000002`) are not applied yet
 - Supabase: use the transaction pooler (the direct host is IPv6-only here); the free project pauses when idle
-- Current local branch with all backlog work: `fixes/backlog` (not pushed); Google Calendar features in worktrees `D:\Dev\worktrees\gcal-{import,export}` (branches `gcal/import`, `gcal/export`)
+- Branch with all backlog work: `fixes/backlog` (pushed to GitHub, not merged to `main`), including the Google Calendar import/export work merged from `gcal/import` and `gcal/export`

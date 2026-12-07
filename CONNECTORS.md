@@ -73,7 +73,7 @@ grep -o '^[A-Za-z_]*=' D:/Dev/portfolio-backend/.env | tr -d '='
 
 ## Backend API (Express)
 
-- **Local:** `cd D:/Dev/portfolio-backend && npm run dev` (nodemon) → http://localhost:3000. CORS allows http://localhost:8080.
+- **Local:** `cd D:/Dev/portfolio-backend && npm run dev` (`node --watch`) → http://localhost:3000. CORS allows http://localhost:8080.
 - **Production:** https://portfolio-backend-pi-liart.vercel.app (Vercel serverless; `vercel.json` routes everything to `app.js`). CORS allows https://phillip-ring.vercel.app.
 - **All routes are under `/api`.**
   - Everything except `/api/auth/*` needs `authorization: <jwt>` (a `Bearer ` prefix is optional).
@@ -180,4 +180,4 @@ Shared foundation for T-009 (Google → app) and T-010 (app → Google). Code: `
   | 3911 / 3912 | Backend tests in those worktrees |
 
 - **Disk:** large things (venvs, caches, clones) go on `D:` (`D:\Dev\...`). npm cache for new installs: `--cache D:\Dev\.npm-cache`.
-- **Legacy, unused:** Aiven MySQL (old database; `stored_procedures/`, the `mysql2` package, the legacy env vars above). Don't connect to it.
+- **Legacy, unused:** Aiven MySQL (old database; `stored_procedures/`, the legacy env vars above; the `mysql2` package was removed in T-014). Don't connect to it.

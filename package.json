@@ -5,30 +5,26 @@
   "scripts": {
     "test": "playwright test",
     "start": "node app.js",
-    "dev": "nodemon app.js"
+    "dev": "node --watch app.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "description": "",
   "dependencies": {
-    "body-parser": "^1.20.2",
-    "cookie-parser": "^1.4.6",
-    "cors": "^2.8.5",
-    "dotenv": "^16.4.7",
-    "express": "^4.19.2",
-    "express-validator": "^7.1.0",
-    "jsonwebtoken": "^9.0.2",
-    "mysql2": "^3.11.3",
-    "nodemon": "^3.1.4",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "dotenv": "^16.6.1",
+    "express": "^4.22.3",
+    "jsonwebtoken": "^9.0.3",
     "passport": "^0.7.0",
     "passport-google-oauth20": "^2.0.0",
-    "passport-google-oidc": "^0.1.0",
-    "passport-local": "^1.0.0",
-    "pg": "^8.20.0",
-    "uuid": "^10.0.0"
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2"
+  },
+  "engines": {
+    "node": "26.x"
   }
 }

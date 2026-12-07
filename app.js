@@ -1,7 +1,6 @@
 const express = require('express');
 const path = require('path');
 const passport = require('passport');
-const bodyParser = require('body-parser');
 const cookieParser = require('cookie-parser');
 const cors = require('cors');
 const pool = require('./databaseConnection/database'); // Database pool connection
@@ -13,8 +12,8 @@ const port = process.env.FRONTENDPORT || 3000;
 const frontendPath = port == 3000 ? "http://localhost:8080" : "https://phillip-ring.vercel.app";
 
 // Middleware to parse JSON and URL-encoded data
-app.use(bodyParser.json());
-app.use(bodyParser.urlencoded({ extended: true }));
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 
 // Enable CORS with credentials to allow cookie usage across origins

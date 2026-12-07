@@ -4,7 +4,6 @@ const GoogleStrategy = require('passport-google-oauth20').Strategy;
 const pool = require('../databaseConnection/database'); // Database connection
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
-const { v4: uuidv4 } = require('uuid');
 require('dotenv').config();
 
 const router = express.Router();
@@ -80,7 +79,7 @@ const verifyJwt = (token, secret) =>
 const signTokens = ({ id, email, sid }) => ({
   accessToken: jwt.sign({ id, email, sid }, process.env.JWT_SECRET, { expiresIn: SESSION_TTL }),
   // jti makes every refresh token unique, so a rotated token can never equal the old one.
-  refreshToken: jwt.sign({ id, email, sid }, refreshTokenSecret, { expiresIn: SESSION_TTL, jwtid: uuidv4() }),
+  refreshToken: jwt.sign({ id, email, sid }, refreshTokenSecret, { expiresIn: SESSION_TTL, jwtid: crypto.randomUUID() }),
 });
 
 const setRefreshCookie = (res, refreshToken) => {
@@ -97,7 +96,7 @@ const setRefreshCookie = (res, refreshToken) => {
 // (redirect) and by the test harness (JSON).
 async function issueSession(req, res, { redirect = true } = {}) {
   const user = { id: req.user.user_id, email: req.user.email };
-  const sid = uuidv4();
+  const sid = crypto.randomUUID();
   const { accessToken, refreshToken } = signTokens({ ...user, sid });
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
   const sessionData = JSON.stringify({
