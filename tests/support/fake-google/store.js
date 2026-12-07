@@ -30,6 +30,7 @@ function reset() {
     minSyncSeq: 0,       // sync tokens below this -> 410 Gone
     pageSize: null,      // overrides maxResults when set
     failures: [],        // [{ method, path, status, reason, times }]
+    latency: { ms: 0, path: '' }, // delay Calendar API requests whose path contains `path`
     requests: [],        // [{ method, path, query }]
   });
 }

@@ -21,7 +21,7 @@
 `POST /events {sub, calendarId?, event}` · `POST /events/patch {sub, calendarId?, eventId, patch}` ·
 `POST /events/delete {sub, calendarId?, eventId}` · `POST /expire-access-tokens` ·
 `POST /revoke-refresh-tokens {sub?}` · `POST /access-ttl {seconds}` · `POST /invalidate-sync-tokens` ·
-`POST /page-size {size}` · `POST /fail {method?, path, status, reason?, times?}` · `GET /requests`.
+`POST /page-size {size}` · `POST /latency {ms, path?}` (delay matching Calendar API calls) · `POST /fail {method?, path, status, reason?, times?}` · `GET /requests`.
 
 The `/events*` controls simulate the person editing their calendar in Google.
 

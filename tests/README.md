@@ -23,3 +23,16 @@ database tables go in their own `tests/support/mock-db-<feature>.js` (loaded aut
 Ports: `TEST_PORT` (default 3999) and `FAKE_GOOGLE_PORT` (default `TEST_PORT + 100`) can be set
 to run several checkouts' suites at the same time, e.g. `TEST_PORT=3911 npx playwright test`.
 
+
+Feature-specific test endpoints: a `tests/support/mock-db-<feature>.js` extension may export
+`testRoutes(router, state)`; the test server mounts them under `/__test`.
+
+## Google Calendar import (T-009)
+
+`tests/gcal-import.spec.js` covers `routes/googleCalendarImport.js` / `services/googleCalendarImport.js`
+(sync tokens, 410, paging, window, recurring, app-created events, calendar selection, freshness,
+back-off, time box, revoked, disconnect). Its tables live in `tests/support/mock-db-gcal-import.js`, which
+also adds `POST /__test/gcal-import/time-travel { userId, ms }`: pretends `ms` passed since the user's
+last syncs (shifts the stored sync timestamps back), so the 5-minute freshness, 30-second Sync now
+limit, back-off and 7-day window tests don't have to wait. The time-box test uses the fake's
+`POST /__fake/latency` and takes ~10 s.

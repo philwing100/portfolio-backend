@@ -71,6 +71,8 @@ module.exports = function register(app) {
   });
   r('post', '/access-ttl', (req, res) => { store.state.accessTtlSeconds = Number(req.body.seconds); res.json({ ok: true }); });
   r('post', '/invalidate-sync-tokens', (req, res) => { store.state.minSyncSeq = store.state.seq + 1; res.json({ ok: true }); });
+  // Slow Google down: { ms, path?: substring of the API path } ({ ms: 0 } turns it off)
+  r('post', '/latency', (req, res) => { store.state.latency = { ms: Number(req.body.ms) || 0, path: req.body.path || '' }; res.json({ ok: true }); });
   r('post', '/page-size', (req, res) => { store.state.pageSize = req.body.size || null; res.json({ ok: true }); });
   // { method?, path: substring of the API path, status, reason?, times? (default 1) }
   r('post', '/fail', (req, res) => {

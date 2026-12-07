@@ -67,6 +67,12 @@ testRoutes.post('/login', (req, res) => {
   return authRouter.issueSession(req, res, { redirect: false });
 });
 
+// Feature-specific test endpoints: a mock-db-*.js extension may export testRoutes(router, state).
+require('fs').readdirSync(__dirname).filter((f) => /^mock-db-.+\.js$/.test(f)).forEach((f) => {
+  const ext = require(path.join(__dirname, f));
+  if (typeof ext.testRoutes === 'function') ext.testRoutes(testRoutes, mockDb.__state);
+});
+
 app.use('/__test', testRoutes);
 
 app.listen(TEST_PORT, () => console.log(`Test API listening on http://localhost:${TEST_PORT}`));
