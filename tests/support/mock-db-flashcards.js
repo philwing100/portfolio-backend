@@ -24,6 +24,15 @@ module.exports = {
       state.flashcardsMissingMigration = !!req.body.on;
       res.json({ ok: true });
     });
+    // POST /__test/flashcards/card-state { card_id, ...fields } (T-022): set a card's SM-2 columns
+    // directly, e.g. { repetitions: 2, interval_days: 6, due_date: '2026-01-01' } to make it due.
+    router.post('/flashcards/card-state', (req, res) => {
+      const { card_id, ...fields } = req.body;
+      const c = state.flashcard_cards.find((x) => x.card_id === card_id);
+      if (!c) return res.status(404).json({ ok: false });
+      Object.assign(c, fields);
+      return res.json({ ok: true });
+    });
   },
   init(state) { this.reset(state); },
   reset(state) {
@@ -81,6 +90,9 @@ module.exports = {
     // ── folders ─────────────────────────────────────────────────────────────
     if (sql.includes('create_flashcard_folder(')) {
       const [user_id, title, color, parent_folder_id] = params;
+      if (parent_folder_id && !folders().some((f) => f.folder_id === parent_folder_id && f.user_id === uid(user_id))) {
+        throw new Error('Parent folder not found or not owned by user');
+      }
       const row = { folder_id: crypto.randomUUID(), user_id: uid(user_id), title, color, parent_folder_id: parent_folder_id || null, created_at: new Date().toISOString() };
       folders().push(row);
       return ok([clone(row)]);
@@ -91,6 +103,36 @@ module.exports = {
     if (sql.includes('fetch_folder_subfolders(')) {
       const [user_id, folder_id] = params;
       return ok(folders().filter((f) => f.user_id === uid(user_id) && f.parent_folder_id === (folder_id || null)).map(clone));
+    }
+    if (/FROM\s+flashcard_folders\s+WHERE\s+user_id\s*=\s*\$1\s+ORDER BY created_at/i.test(sql)) { // GET /folders, /folders/tree
+      return ok(folders().filter((f) => f.user_id === uid(params[0])).map(clone));
+    }
+    if (sql.includes('update_flashcard_folder(')) {
+      const [folder_id, user_id, title, color, set_parent, new_parent] = params;
+      const f = folders().find((x) => x.folder_id === folder_id && x.user_id === uid(user_id));
+      if (!f) return ok([]);
+      if (set_parent && new_parent) {
+        if (subtree(folder_id, user_id).includes(new_parent)) {
+          throw new Error('Moving this folder would create a circular reference');
+        }
+        if (!folders().some((x) => x.folder_id === new_parent && x.user_id === uid(user_id))) {
+          throw new Error('Parent folder not found or not owned by user');
+        }
+      }
+      if (title) f.title = title;           // COALESCE(NULLIF(p_title, ''), title)
+      if (color != null) f.color = color;   // COALESCE(p_color, color)
+      if (set_parent) f.parent_folder_id = new_parent || null;
+      f.updated_at = new Date().toISOString();
+      return ok([clone(f)]);
+    }
+    if (/DELETE FROM flashcard_folders WHERE folder_id/i.test(sql)) {
+      const f = folders().find((x) => x.folder_id === params[0] && x.user_id === uid(params[1]));
+      if (!f) return { rows: [], rowCount: 0 };
+      state.flashcard_folders = folders().filter((x) => x !== f);
+      // ON DELETE SET NULL on child folders and sets
+      folders().forEach((x) => { if (x.parent_folder_id === f.folder_id) x.parent_folder_id = null; });
+      sets().forEach((x) => { if (x.folder_id === f.folder_id) x.folder_id = null; });
+      return { rows: [], rowCount: 1 };
     }
     if (/SELECT 1 FROM flashcard_folders WHERE folder_id/i.test(sql)) {
       return ok(folders().filter((f) => f.folder_id === params[0] && f.user_id === uid(params[1])).map(() => ({ '?column?': 1 })));
@@ -127,6 +169,9 @@ module.exports = {
     }
     if (sql.includes('move_flashcard_set(')) {
       const [set_id, user_id, folder_id] = params;
+      if (folder_id && !folders().some((f) => f.folder_id === folder_id && f.user_id === uid(user_id))) {
+        throw new Error('Folder not found or not owned by user');
+      }
       const s = ownSet(set_id, user_id);
       if (!s) return ok([]);
       s.folder_id = folder_id || null;
@@ -163,6 +208,7 @@ module.exports = {
     // ── cards ───────────────────────────────────────────────────────────────
     if (sql.includes('insert_flashcard_card(')) {
       const [set_id, user_id, term, definition, content_hash] = params;
+      if (!ownSet(set_id, user_id)) return ok([]); // not found / not owned (as the SQL function)
       const now = new Date().toISOString();
       const row = {
         card_id: crypto.randomUUID(), set_id, user_id: uid(user_id), term, definition, content_hash,
@@ -171,6 +217,21 @@ module.exports = {
       };
       cards().push(row);
       return ok([clone(row)]);
+    }
+    if (sql.includes('update_flashcard_card(')) {
+      const [card_id, user_id, term, definition, hash] = params;
+      const c = cards().find((x) => x.card_id === card_id && x.user_id === uid(user_id));
+      if (!c) return ok([]);
+      if (hash !== c.content_hash) { // edited content: SM-2 starts over
+        Object.assign(c, { ease_factor: '2.50', interval_days: 0, repetitions: 0, due_date: today() });
+      }
+      Object.assign(c, { term, definition, content_hash: hash, updated_at: new Date().toISOString() });
+      return ok([cardRow(c)]);
+    }
+    if (sql.includes('delete_flashcard_card(')) {
+      const c = cards().find((x) => x.card_id === params[0] && x.user_id === uid(params[1]));
+      if (c) state.flashcard_cards = cards().filter((x) => x !== c);
+      return ok([{ deleted: !!c }]);
     }
     if (sql.includes('fetch_flashcard_cards(')) {
       return ok(cards().filter((c) => c.set_id === params[0] && c.user_id === uid(params[1])).map((c) => cardRow(c)));

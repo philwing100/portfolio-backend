@@ -939,3 +939,5 @@ router.delete('/folders/:folderId', async (req, res) => {
 });
 
 module.exports = router;
+// For unit tests (tests/flashcard-sm2.spec.js); the router is what the app mounts.
+module.exports.computeSM2 = computeSM2;

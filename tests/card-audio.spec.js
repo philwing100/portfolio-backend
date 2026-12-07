@@ -197,3 +197,40 @@ test('JSON routes keep working next to the raw upload route', async ({ request }
   });
   expect(res.ok()).toBeTruthy();
 });
+
+// ── T-022: gaps ────────────────────────────────────────────────────────────
+test('deleting one voice keeps the other voices\' clips', async ({ request }) => {
+  const deck = await seedDeck(request, CARDS);
+  const [c1, c2] = deck.cards;
+  await upload(request, { cardId: c1.card_id, hash: c1.content_hash, voice: 'af_heart', body: ogg(1000) });
+  await upload(request, { cardId: c2.card_id, hash: c2.content_hash, voice: 'af_heart', body: ogg(1000) });
+  await upload(request, { cardId: c1.card_id, hash: c1.content_hash, voice: 'bm_george', body: ogg(3000) });
+
+  expect((await request.delete(`/api/card-audio/sets/${deck.set_id}?voice=Not-A-Voice`, { headers: auth(ALICE) })).status()).toBe(400);
+  const del = await request.delete(`/api/card-audio/sets/${deck.set_id}?voice=af_heart`, { headers: auth(ALICE) });
+  expect((await del.json()).data.deleted).toBe(2);
+
+  expect((await status(request, deck.set_id, ALICE, 'af_heart')).body.data.summary.clips_current).toBe(0);
+  expect((await status(request, deck.set_id, ALICE, 'bm_george')).body.data.summary.clips_current).toBe(1);
+  const usage = await (await request.get('/api/card-audio/usage', { headers: auth(ALICE) })).json();
+  expect(usage.data).toEqual({ clips: 1, bytes: 3000 });
+});
+
+test('a clip URL is immutable only when content_hash names the stored rendering', async ({ request }) => {
+  const deck = await seedDeck(request, CARDS);
+  const [c1] = deck.cards;
+  await upload(request, { cardId: c1.card_id, hash: c1.content_hash });
+  const edited = await (await request.post('/__test/card-audio/edit-card', {
+    data: { card_id: c1.card_id, term: 'Mitochondrion', definition: CARDS[0].definition, prune: false },
+  })).json();
+  const url = `/api/card-audio/cards/${c1.card_id}/term/af_heart`;
+
+  const byNewHash = await request.get(`${url}?content_hash=${edited.content_hash}`, { headers: auth(ALICE) });
+  expect(byNewHash.status()).toBe(200); // the old clip is still served, marked outdated
+  expect(byNewHash.headers()['x-clip-current']).toBe('0');
+  expect(byNewHash.headers()['cache-control']).toContain('no-cache');
+
+  const byOldHash = await request.get(`${url}?content_hash=${c1.content_hash.toUpperCase()}`, { headers: auth(ALICE) });
+  expect(byOldHash.headers()['cache-control']).toContain('immutable');
+  expect(byOldHash.headers()['x-content-hash']).toBe(c1.content_hash);
+});

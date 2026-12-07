@@ -52,3 +52,13 @@ and the prune-on-edit trigger, cascade on card delete, owner-only access, upload
 `tests/support/mock-db-card-audio.js`, which keeps its own decks and cards (it handles only the `card_audio_*`
 functions) and adds `POST /__test/card-audio/deck { user_id, cards }`, `POST /__test/card-audio/edit-card
 { card_id, term, definition, prune? }`, `POST /__test/card-audio/delete-card { card_id }` and `GET /__test/card-audio/clips`.
+
+## Flashcards (T-022)
+
+`tests/flashcards-api.spec.js` covers `routes/flashcards.js`: sets, cards (content hash, SM-2 reset on edit), bulk
+create, review (validation, stored SM-2 state), `/study` (due + new, `new_limit`, tags), `/study/folder/:id`
+(recursive), `/cards/all`, folders (tree, move, cycles, delete), and that another user gets 404 everywhere.
+`tests/support/mock-db-flashcards.js` mirrors the SQL functions (ownership checks included) and adds
+`POST /__test/flashcards/card-state { card_id, ...columns }` to put a card into any SM-2 state (e.g. due yesterday).
+`tests/flashcard-sm2.spec.js` is a Node-only table test of `computeSM2` (exported for it) on a fixed clock
+(`tests/support/fixed-clock.js`, `atTime(iso, fn)`). `test.fixme` tests document open bugs.
