@@ -35,6 +35,7 @@ routes/
   lists.js                List CRUD
   streaks.js              Habit streak tracking
   flashcards.js           Flashcard sets, cards, and SM-2 study sessions
+  cardAudio.js            T-018: pre-rendered card audio clips (/api/card-audio)
   googleCalendar.js       Google Calendar connect/status/settings/calendars + OAuth callback (foundation)
   googleCalendarImport.js T-009: Google -> app sync (/api/google-calendar/import)
   googleCalendarExport.js T-010: app -> Google sync (/api/google-calendar/export)
@@ -161,6 +162,16 @@ Public callback: `GET /api/auth/google-calendar/callback` (checks `id_token.sub 
 | `/folders/:folderId` | PUT | Update folder (`{ title?, color?, parent_folder_id? }`) |
 | `/folders/:folderId` | DELETE | Delete folder; children/sets become top-level (SET NULL) |
 
+### Card audio (`/api/card-audio`, JWT) — T-018 pre-rendered card audio
+Clips are rendered in the browser (Kokoro) and uploaded one per card side + voice. Owner only (anything else 404).
+| Route | Method | Purpose |
+|---|---|---|
+| `/sets/:setId?voice=af_heart` | GET | Deck status: `{ cards: [{ card_id, term, definition, content_hash, clips: { term\|definition: { content_hash, mime, bytes, current } } }], summary, usage }` |
+| `/sets/:setId[?voice=]` | DELETE | Delete a deck's clips (one voice or all) |
+| `/usage` | GET | `{ clips, bytes }` over all the user's clips |
+| `/cards/:cardId/:side/:voice?content_hash=` | PUT | Upload one clip: raw body `audio/ogg` or `audio/mpeg`, max 200 KB (route-scoped `express.raw`; the global JSON limit is unchanged). 409 `stale` if the card's hash changed, 413/415/400 on size/type/content |
+| `/cards/:cardId/:side/:voice[?content_hash=]` | GET | Clip bytes with its Content-Type, ETag/304, `X-Clip-Current`; immutable cache when `content_hash` matches |
+
 ---
 
 ## Database Schema (key tables)
@@ -204,6 +215,12 @@ Public callback: `GET /api/auth/google-calendar/callback` (checks `id_token.sub 
 - `term`, `definition`, `content_hash` (SHA-256 of `term|definition`)
 - SM-2 state: `ease_factor` (FLOAT, default 2.5), `interval_days` (INT), `repetitions` (INT), `due_date` (DATE)
 
+**`flashcard_card_audio`** (migration `20261208000000`, T-018, not applied yet)
+- PK `(card_id, side, voice)`; `card_id` FK → `flashcard_cards` ON DELETE CASCADE, `user_id` FK users
+- `side` (`term`/`definition`), `voice` (Kokoro id), `content_hash` (card hash when rendered), `mime`, `bytes` (≤ 200 KB), `audio` BYTEA, `created_at`
+- Trigger `flashcard_cards_prune_card_audio`: editing a card (hash change) deletes its old clips
+- Functions: `card_audio_owns_set`, `card_audio_deck_status`, `card_audio_save` (`saved`/`not_found`/`stale`), `card_audio_fetch`, `card_audio_delete_set`, `card_audio_usage`
+
 ---
 
 ## Key Patterns
@@ -244,12 +261,13 @@ Public callback: `GET /api/auth/google-calendar/callback` (checks `id_token.sub 
 - Helpers: `tests/support/helpers.js` (`signAccessToken`, `resetDb`, `dbState`), `tests/support/google.js` (`connectGoogle`, `fake`).
 - New feature tables: add `tests/support/mock-db-<feature>.js`; new fake Google endpoints: add a file in `tests/support/fake-google/`.
 - Run two checkouts at once with different `TEST_PORT`s. Details: `tests/README.md`.
+- Card audio (T-018): `tests/card-audio.spec.js`; mock tables in `tests/support/mock-db-card-audio.js` (own decks/cards seeded via `POST /__test/card-audio/deck`, plus `edit-card`, `delete-card`, `GET clips`).
 
 ## Dev Notes
 
 - `npm run dev` uses `node --watch` (restarts on changes to loaded files; restart by hand after editing `.env`); `npm start` for production
 - Frontend origins: `http://localhost:8080` (dev) / `https://phillip-ring.vercel.app` (prod)
 - The app exports itself as a module when `FRONTENDPORT != 3000` (Vercel serverless requirement)
-- Migrations live in `supabase/migrations/`; applying them to production is an owner decision (how: `CONNECTORS.md` → Supabase). The three Google Calendar migrations (`20261206000000`–`20261206000002`) are not applied yet
+- Migrations live in `supabase/migrations/`; applying them to production is an owner decision (how: `CONNECTORS.md` → Supabase). The three Google Calendar migrations (`20261206000000`–`20261206000002`) and the card audio migration (`20261208000000`, T-018) are not applied yet
 - Supabase: use the transaction pooler (the direct host is IPv6-only here); the free project pauses when idle
 - Branch with all backlog work: `fixes/backlog` (pushed to GitHub, not merged to `main`), including the Google Calendar import/export work merged from `gcal/import` and `gcal/export`

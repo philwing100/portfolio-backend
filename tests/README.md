@@ -44,3 +44,11 @@ limit, back-off and 7-day window tests don't have to wait. The time-box test use
 stored lists). Day lists are seeded through the real `POST /api/lists` endpoint; Google-side edits
 are simulated with the `/__fake/events*` controls. Its tables live in `tests/support/mock-db-gcal-export.js`
 (`google_event_links`, `fetch_lists_by_date_range`, migration `20261206000002_google_event_links.sql`).
+
+## Card audio (T-018)
+
+`tests/card-audio.spec.js` covers `routes/cardAudio.js` (deck status, upload/fetch/replace, voices, staleness
+and the prune-on-edit trigger, cascade on card delete, owner-only access, upload validation). Its tables live in
+`tests/support/mock-db-card-audio.js`, which keeps its own decks and cards (it handles only the `card_audio_*`
+functions) and adds `POST /__test/card-audio/deck { user_id, cards }`, `POST /__test/card-audio/edit-card
+{ card_id, term, definition, prune? }`, `POST /__test/card-audio/delete-card { card_id }` and `GET /__test/card-audio/clips`.

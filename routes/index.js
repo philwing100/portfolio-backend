@@ -18,5 +18,6 @@ router.use('/auth/google-calendar', googleCalendarRouter.publicRouter);
 router.use('/auth', authRouter);
 router.use('/google-calendar', googleCalendarRouter);
 router.use('/flashcards', flashcardsRouter);
+router.use('/card-audio', require('./cardAudio')); // T-018 pre-rendered card audio
 
 module.exports = router;
