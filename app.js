@@ -1,7 +1,6 @@
 const express = require('express');
 const path = require('path');
 const passport = require('passport');
-const bodyParser = require('body-parser');
 const cookieParser = require('cookie-parser');
 const cors = require('cors');
 const pool = require('./databaseConnection/database'); // Database pool connection
@@ -13,8 +12,8 @@ const port = process.env.FRONTENDPORT || 3000;
 const frontendPath = port == 3000 ? "http://localhost:8080" : "https://phillip-ring.vercel.app";
 
 // Middleware to parse JSON and URL-encoded data
-app.use(bodyParser.json());
-app.use(bodyParser.urlencoded({ extended: true }));
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 
 // Enable CORS with credentials to allow cookie usage across origins
@@ -27,18 +26,17 @@ app.use(cors({
 app.use(passport.initialize());
 
 const authenticateJWT = (req, res, next) => {
-  console.log('testing');
-  const token = req.headers['authorization'];
-  
+  const header = req.headers['authorization'];
+  const token = header ? header.replace(/^Bearer\s+/i, '').trim() : null;
+
   if (!token) {
     return res.status(401).json({ message: 'No token provided' });
   }
 
-  // Verify the token
+  // Verify the token. Expired/invalid tokens get 401 so the frontend knows to refresh.
   jwt.verify(token, process.env.JWT_SECRET, (err, user) => {
     if (err) {
-      console.log(err);
-      return res.status(403).json({ message: 'Invalid or expired token' });
+      return res.status(401).json({ message: 'Invalid or expired token' });
     }
 
     // Attach the decoded user to the request

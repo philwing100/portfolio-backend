@@ -1,8 +1,11 @@
 # Portfolio Backend — Agent Context
 
-A Node.js/Express REST API for a personal productivity app. Handles user auth, list management, habit streak tracking, and flashcard study. Deployed to Vercel (serverless), backed by Supabase (PostgreSQL).
-The frontend can be found at [github.com/philwing100/](https://github.com/philwing100/portfolio-vue-frontend)
-Which is useful for its api docs.
+A Node.js/Express REST API for a personal productivity app. Handles user auth, list management, habit streak tracking, flashcard study and Google Calendar sync. Deployed to Vercel (serverless), backed by Supabase (PostgreSQL).
+The frontend is at [github.com/philwing100/portfolio-vue-frontend](https://github.com/philwing100/portfolio-vue-frontend) (local: `D:\Dev\portfolio-vue-frontend`), which is useful for its API usage.
+
+**How to connect to every service (Supabase, Google, Vercel, GitHub, local tools, test fakes): see [`CONNECTORS.md`](CONNECTORS.md).** Never print or commit secrets; `.env` is gitignored.
+
+Tickets/backlog: `D:\Dev\portfolio-tasks` (dashboard at http://127.0.0.1:4000).
 
 Use your caveman skill.
 
@@ -10,9 +13,11 @@ Use your caveman skill.
 
 ## Stack
 
-- **Runtime:** Node.js, Express 4
+- **Runtime:** Node.js 26 (`engines` in package.json, `.nvmrc`), Express 4
 - **Database:** PostgreSQL via `pg` (Supabase), all queries go through PostgreSQL functions
-- **Auth:** Google OAuth 2.0 (passport) + dual JWT (access + refresh tokens)
+- **Auth:** Google OAuth 2.0 (passport) + JWT access token and rotating refresh token, 4-day sliding sessions
+- **Google Calendar:** per-user OAuth connection (offline access), encrypted tokens, Calendar API via `services/googleClient.js`
+- **Tests:** Playwright API tests against the real app with an in-memory DB and a fake Google (`npm test`)
 - **Deployment:** Vercel (`vercel.json` routes everything to `app.js`)
 
 ---
@@ -26,18 +31,30 @@ databaseConnection/
   database.js             PostgreSQL connection pool (Supabase via DATABASE_URL)
 routes/
   index.js                Aggregates all routes under /api
-  auth.js                 Google OAuth + JWT token endpoints
+  auth.js                 Google OAuth login + session/JWT endpoints (issueSession, refresh, logout)
   lists.js                List CRUD
   streaks.js              Habit streak tracking
   flashcards.js           Flashcard sets, cards, and SM-2 study sessions
+  googleCalendar.js       Google Calendar connect/status/settings/calendars + OAuth callback (foundation)
+  googleCalendarImport.js T-009: Google -> app sync (/api/google-calendar/import)
+  googleCalendarExport.js T-010: app -> Google sync (/api/google-calendar/export)
+services/
+  googleClient.js         Google OAuth + googleFetch (token refresh, typed errors, disconnect hooks)
+  tokenCrypto.js          AES-256-GCM for stored Google tokens (GOOGLE_TOKEN_KEY)
 supabase/
-  migrations/             4 .sql files: tables, functions, flashcard tables, flashcard functions
+  migrations/             Timestamp-ordered .sql files (tables + Postgres functions); add new files, never edit applied ones
+tests/                    Playwright API tests (see tests/README.md)
+  support/test-server.js  Real app + mock DB + fake Google on TEST_PORT (3999) / FAKE_GOOGLE_PORT (4099)
+  support/mock-db.js      In-memory DB; feature tables in support/mock-db-<feature>.js (auto-loaded)
+  support/fake-google/    Fake Google OAuth + Calendar API (README inside)
 stored_procedures/        Legacy MySQL .sql files — no longer used
 ```
 
 ---
 
 ## Environment Variables
+
+Names only; values in `.env` (local, gitignored) and Vercel (prod). Details and where each value comes from: `CONNECTORS.md`.
 
 ```
 # Database
@@ -49,6 +66,12 @@ JWT_REFRESH_SECRET          Refresh token secret (falls back to JWT_SECRET)
 googleClientId              Google OAuth client ID
 googleClientSecret          Google OAuth client secret
 
+# Google Calendar sync (T-009/T-010, routes/googleCalendar*.js, services/googleClient.js)
+GOOGLE_TOKEN_KEY            32 random bytes, base64: encrypts stored Google tokens (required to connect)
+GOOGLE_CALENDAR_REDIRECT_URI  Optional; default <request host>/api/auth/google-calendar/callback
+FRONTEND_URL                Optional; where the callback redirects (default from FRONTENDPORT)
+GOOGLE_API_BASE / GOOGLE_OAUTH_BASE / GOOGLE_AUTH_URL  Optional; tests point these at a fake
+
 # Server
 FRONTENDPORT                Defaults to 3000; != 3000 means Vercel/prod
 NODE_ENV                    "production" enables secure/sameSite=none cookies
@@ -59,20 +82,23 @@ NODE_ENV                    "production" enables secure/sameSite=none cookies
 ## Auth Flow
 
 **Login:**
-1. `GET /api/auth/google` → redirects to Google
-2. `GET /api/auth/google/callback` → generates access token (24h) + refresh token (7d)
-3. Refresh token stored in HTTP-only cookie; access token passed via redirect URL param
+1. `GET /api/auth/google` → redirects to Google (scope `email`)
+2. `GET /api/auth/google/callback` → `issueSession()`: access token + refresh token, **both valid 4 days**, carrying a session id `sid`; refresh token has a unique `jti`
+3. Refresh token stored in an HTTP-only cookie (hash in `sessions`); access token passed via redirect URL param (`/login?token=`)
 
-**Token Refresh:**
-- `POST /api/auth/refresh` — reads refresh token from cookie, `x-refresh-token` header, or body
-- Rotates refresh token (old hash revoked, new hash saved to `sessions` table)
+**Token Refresh (sliding 4-day session, T-004):**
+- `POST /api/auth/refresh` — uses the refresh token (cookie, `x-refresh-token` header or body); if cookies are blocked (cross-site), falls back to the still-valid access token's `sid`
+- Rotates the refresh token (`rotate_refresh_token`) and returns `{ token }` valid another 4 days; 401 when the session is expired/revoked
+- The frontend refreshes once the token is a day old, so daily users stay logged in
 
 **Protected Routes:**
-- All `/api/*` routes except `/api/auth/*` and `/api/*/logout` require `Authorization: Bearer <token>`
-- Middleware decodes token and sets `req.user = { id, email }`
+- All `/api/*` routes except `/api/auth/*` require `authorization: <token>` (`Bearer ` prefix optional)
+- Middleware verifies the token and sets `req.user = { id, email, sid }`; invalid/expired → **401** (frontend refreshes on 401)
 
 **Logout:**
-- `POST /api/auth/logout` — revokes refresh token hash in DB, clears cookie
+- `POST /api/auth/logout` — revokes the session by cookie and by `sid`, clears cookie
+
+**Google Calendar connection (separate from login):** see API Endpoints → Google Calendar and `CONNECTORS.md`.
 
 ---
 
@@ -86,6 +112,19 @@ NODE_ENV                    "production" enables secure/sameSite=none cookies
 | `/refresh` | POST | Rotate refresh token |
 | `/check-auth` | GET | Validate token, return user |
 | `/logout` | POST | Revoke refresh token |
+
+### Google Calendar (`/api/google-calendar`, JWT) — foundation for T-009/T-010
+| Route | Method | Purpose |
+|---|---|---|
+| `/status` | GET | `{ connected, status: connected\|revoked\|null, email, scopes, connectedAt, settings }` |
+| `/connect` | POST | `{ url }` Google consent URL (offline, signed `state`, 10 min) |
+| `/disconnect` | POST | Revoke at Google, run `onDisconnect` hooks, delete `google_accounts` row |
+| `/settings` | POST | `{ section: 'import'\|'export', value }` → merged `settings` |
+| `/calendars` | GET | User's Google calendars |
+| `/import/*` | | T-009 (Google → app) |
+| `/export/*` | | T-010 (app → Google) |
+
+Public callback: `GET /api/auth/google-calendar/callback` (checks `id_token.sub == users.google_id` and scopes, stores encrypted tokens, redirects to `<frontend>/settings?google=connected|error&reason=`). Errors: 409 `not_connected`/`revoked`, 502 `google_error`.
 
 ### Lists (`/api/lists`) — action-dispatch POST
 | Action | Purpose |
@@ -133,6 +172,10 @@ NODE_ENV                    "production" enables secure/sameSite=none cookies
 - `session_id` (VARCHAR PK), `user_id` (FK), `expires` (BIGINT), `data` (JSONB)
 - `refresh_token_hash`, `refresh_token_expires`, `refresh_token_revoked`, `refresh_token_replaced_by`
 
+**`google_accounts`** (migration `20261206000000`)
+- `user_id` (PK, FK users), `google_sub`, `email`, `refresh_token_enc`, `access_token_enc` (AES-256-GCM, never plaintext), `access_token_expires`, `scopes`, `status` (`connected`/`revoked`), `settings` (JSONB `{ import, export }`), timestamps
+- Functions: `upsert_google_account`, `get_google_account`, `update_google_access_token`, `set_google_account_status`, `update_google_settings`, `delete_google_account`, `get_user_by_id`
+
 **`lists`**
 - `list_id` (SERIAL PK), `user_id` (FK), `parent_page` (VARCHAR), `list_date` (DATE)
 - `lists_json` (JSONB), `list_timestamp` (TIMESTAMP), `last_modified` (auto-update trigger)
@@ -179,6 +222,10 @@ NODE_ENV                    "production" enables secure/sameSite=none cookies
 
 **Streak auto-reset:** `getStreaks` checks `last_updated`; if >7 days ago, calls `reset_streaks_by_ids` before returning.
 
+**Dashboard list objects:** one row per user/`parent_page`/date; the JSON is stored as-is. Pages in use: `dashboard` (per day), `recurring-tasks` (date `2000-01-01`: the user's recurring-task rules + ledger, T-006). Items may carry `status` (kanban), `recurringTaskId`/`recurringDate` (recurring instances).
+
+**Google API calls:** always through `googleFetch(userId, path, opts)` in `services/googleClient.js` (handles token refresh, 401 retry, `invalid_grant` → `revoked`, typed errors). Feature cleanup on disconnect via `onDisconnect(hook)`.
+
 **Two list addressing schemes:**
 - **Current:** `parent_page` + `date` → `update_list_object` / `fetch_list_object`
 - **Legacy:** `title` → `update_list` / `fetch_list` (still supported)
@@ -190,12 +237,19 @@ NODE_ENV                    "production" enables secure/sameSite=none cookies
 
 ---
 
+## Tests
+
+- `npm test` — Playwright API tests (`tests/*.spec.js`), real Express app on `TEST_PORT` (3999) with the DB swapped for the in-memory `tests/support/mock-db.js` and a fake Google on `FAKE_GOOGLE_PORT` (4099). Never touches Supabase or Google.
+- Test-only routes under `/__test` (test server only): `db`, `reset`, `users`, `login`, `expire-session`.
+- Helpers: `tests/support/helpers.js` (`signAccessToken`, `resetDb`, `dbState`), `tests/support/google.js` (`connectGoogle`, `fake`).
+- New feature tables: add `tests/support/mock-db-<feature>.js`; new fake Google endpoints: add a file in `tests/support/fake-google/`.
+- Run two checkouts at once with different `TEST_PORT`s. Details: `tests/README.md`.
+
 ## Dev Notes
 
-- `npm run dev` uses nodemon; `npm start` for production
+- `npm run dev` uses `node --watch` (restarts on changes to loaded files; restart by hand after editing `.env`); `npm start` for production
 - Frontend origins: `http://localhost:8080` (dev) / `https://phillip-ring.vercel.app` (prod)
-- `passport-local` and `passport-google-oidc` are installed but unused
-- `express-validator` is imported in auth.js but not used
-- `mysql2` is still in package.json but unused — legacy from MySQL era
 - The app exports itself as a module when `FRONTENDPORT != 3000` (Vercel serverless requirement)
-- Migrations live in `supabase/migrations/`; apply with `npx supabase db push` (after `supabase login` + `supabase link`) or run directly via `pg` client using `DATABASE_URL`
+- Migrations live in `supabase/migrations/`; applying them to production is an owner decision (how: `CONNECTORS.md` → Supabase). The three Google Calendar migrations (`20261206000000`–`20261206000002`) are not applied yet
+- Supabase: use the transaction pooler (the direct host is IPv6-only here); the free project pauses when idle
+- Branch with all backlog work: `fixes/backlog` (pushed to GitHub, not merged to `main`), including the Google Calendar import/export work merged from `gcal/import` and `gcal/export`
